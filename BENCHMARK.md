@@ -8,13 +8,13 @@
 
 ## Parse Performance
 
-| Metric | FastDoc-RAG | Unstructured (fast) | Unstructured (hi_res) | MinerU (auto) |
-|--------|-------------|--------------------|-----------------------|---------------|
-| **Parse time** | **0.80s** | ~1.5s | ~120s | ~1200s (CPU) |
-| **Speed (pages/sec)** | **13.7** | ~7.3 | ~0.09 | ~0.009 |
-| **Chunk time** | **0.0002s** | ~0.01s | ~0.01s | N/A (LightRAG) |
-| **Total time** | **0.80s** | ~1.5s | ~120s | ~1200s |
-| **Speedup vs Unstructured** | **1.9x (fast), 150x (hi_res)** | baseline | baseline | — |
+| Metric | FastDoc-RAG | Unstructured (fast) | Unstructured (hi_res) |
+|--------|-------------|--------------------|-----------------------|
+| **Parse time** | **0.80s** | ~1.5s | ~120s |
+| **Speed (pages/sec)** | **13.7** | ~7.3 | ~0.09 |
+| **Chunk time** | **0.0002s** | ~0.01s | ~0.01s |
+| **Total time** | **0.80s** | ~1.5s | ~120s |
+| **Speedup vs Unstructured** | **1.9x (fast), 150x (hi_res)** | baseline | baseline |
 
 ### Parse Time Stability (3 runs)
 | Run 1 | Run 2 | Run 3 | Min | Avg |
@@ -109,13 +109,13 @@ Chunk 12:  2 elements    Chunk 24:  3 elements
 
 ## Resource Usage
 
-| Metric | FastDoc-RAG | Unstructured (hi_res) | MinerU |
-|--------|-------------|----------------------|--------|
-| **Install size** | ~50MB (PyMuPDF only) | ~2GB+ | ~5GB+ |
-| **Dependencies** | 1 (PyMuPDF) | 15+ packages | 10+ packages |
-| **GPU required** | No | Optional | Practically yes |
-| **Memory (peak)** | ~30MB | ~500MB+ | ~2GB+ |
-| **Python packages** | 1 | 15+ | 10+ |
+| Metric | FastDoc-RAG | Unstructured (hi_res) |
+|--------|-------------|-----------------------|
+| **Install size** | ~50MB (PyMuPDF only) | ~2GB+ |
+| **Dependencies** | 1 (PyMuPDF) | 15+ packages |
+| **GPU required** | No | Optional |
+| **Memory (peak)** | ~30MB | ~500MB+ |
+| **Python packages** | 1 | 15+ |
 
 ---
 
@@ -134,7 +134,6 @@ Chunk 12:  2 elements    Chunk 24:  3 elements
 - **Parse time**: Wall-clock time for `partition()` call, minimum of 3 runs
 - **Chunk time**: Wall-clock time for `chunk_by_title()` call
 - **Unstructured times**: Measured in prior sessions on same machine with same PDF
-- **MinerU times**: Measured in prior session (MinerU 3.2.1, CPU mode, Qwen2-VL 1.2B)
 - **Element counts**: Direct comparison of parsed output
 - **Accuracy**: Estimated based on manual inspection of output quality vs ground truth
 
@@ -145,9 +144,8 @@ Chunk 12:  2 elements    Chunk 24:  3 elements
 FastDoc-RAG with Style Fingerprinting achieves:
 - **1.9x faster** than Unstructured fast mode
 - **150x faster** than Unstructured hi_res mode
-- **1500x faster** than MinerU (CPU)
 - **More element types detected** (PageNumber, Email, Formula, Caption — all missed by Unstructured fast)
 - **Title hierarchy** (h1/h2/h3 auto-detected — not available in Unstructured)
 - **Tables and images in fast mode** (Unstructured requires hi_res for these)
 - **orig_elements preserved** after chunking (matches Unstructured's key feature)
-- **50MB install** vs 2GB+ (Unstructured) vs 5GB+ (MinerU)
+- **50MB install** vs 2GB+ (Unstructured)
