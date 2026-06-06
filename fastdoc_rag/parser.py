@@ -72,27 +72,96 @@ def partition(
     extract_images: bool = True,
     extract_tables_flag: bool = True,
     ocr_if_needed: bool = True,
+    hi_res_device: str = "cpu",
 ) -> List[Element]:
-    """Parse a PDF and return structured elements.
+    """Parse ANY document and return structured elements.
+
+    Supports: PDF, DOCX, PPTX, XLSX, HTML, CSV, TSV, JSON, TXT, MD,
+              PNG, JPG, BMP, TIFF, GIF images.
+
+    Auto-detects file type and routes to the correct parser.
+    Strategy only applies to PDF files.
 
     Args:
-        file_path: Path to the PDF file.
-        strategy: "fast" (rules only), "accurate" (ONNX YOLO), "hi_res" (full YOLO), "auto".
-        extract_images: Extract embedded images as ImageElement.
-        extract_tables_flag: Extract tables as Table elements.
-        ocr_if_needed: Use OCR if a page has no extractable text.
+        file_path: Path to the document.
+        strategy: For PDFs: "fast", "hi_res", "auto". Ignored for other formats.
+        extract_images: Extract embedded images.
+        extract_tables_flag: Extract tables.
+        ocr_if_needed: Use OCR if page has no text.
+        hi_res_device: Device for hi_res model ("cpu", "cuda", "mps").
 
     Returns:
         List of Element objects in reading order.
-
-    Raises:
-        FastDocParseError: If the file cannot be parsed.
-        FileNotFoundError: If the file doesn't exist.
     """
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
 
-    logger.info("Parsing %s with strategy=%s", file_path, strategy)
+    # Auto-detect file type
+    from fastdoc_rag.file_detect import detect_filetype, FileType
+    file_type = detect_filetype(file_path)
+
+    logger.info("Detected %s, parsing %s", file_type.value, os.path.basename(file_path))
+
+    # Route to correct parser
+    if file_type == FileType.PDF:
+        return _partition_pdf(file_path, strategy, extract_images, extract_tables_flag, ocr_if_needed, hi_res_device)
+
+    if file_type == FileType.DOCX:
+        from fastdoc_rag.parsers.docx_parser import parse_docx
+        return parse_docx(file_path)
+
+    if file_type == FileType.PPTX:
+        from fastdoc_rag.parsers.pptx_parser import parse_pptx
+        return parse_pptx(file_path)
+
+    if file_type == FileType.XLSX:
+        from fastdoc_rag.parsers.data_parsers import parse_xlsx
+        return parse_xlsx(file_path)
+
+    if file_type in (FileType.HTML,):
+        from fastdoc_rag.parsers.html_parser import parse_html
+        return parse_html(file_path)
+
+    if file_type == FileType.CSV:
+        from fastdoc_rag.parsers.data_parsers import parse_csv
+        return parse_csv(file_path)
+
+    if file_type == FileType.TSV:
+        from fastdoc_rag.parsers.data_parsers import parse_tsv
+        return parse_tsv(file_path)
+
+    if file_type == FileType.JSON:
+        from fastdoc_rag.parsers.data_parsers import parse_json
+        return parse_json(file_path)
+
+    if file_type == FileType.MD:
+        from fastdoc_rag.parsers.data_parsers import parse_markdown
+        return parse_markdown(file_path)
+
+    if file_type in (FileType.TXT, FileType.RST):
+        from fastdoc_rag.parsers.data_parsers import parse_txt
+        return parse_txt(file_path)
+
+    if file_type in (FileType.PNG, FileType.JPEG, FileType.BMP, FileType.TIFF, FileType.GIF):
+        from fastdoc_rag.parsers.image_parser import parse_image
+        return parse_image(file_path, ocr=ocr_if_needed)
+
+    # Fallback: try as plain text
+    logger.warning("Unknown format %s, trying as plain text", file_type.value)
+    from fastdoc_rag.parsers.data_parsers import parse_txt
+    return parse_txt(file_path)
+
+
+def _partition_pdf(
+    file_path: str,
+    strategy: Strategy = "fast",
+    extract_images: bool = True,
+    extract_tables_flag: bool = True,
+    ocr_if_needed: bool = True,
+    hi_res_device: str = "cpu",
+) -> List[Element]:
+    """Parse PDF with strategy routing."""
+    logger.info("Parsing PDF with strategy=%s", strategy)
 
     try:
         doc = fitz.open(file_path)
@@ -100,19 +169,35 @@ def partition(
         raise FastDocParseError(f"Cannot open PDF: {e}") from e
 
     try:
-        if strategy == "fast" or strategy == "auto":
+        if strategy == "fast":
             elements = _parse_fast(doc, file_path, extract_images, extract_tables_flag, ocr_if_needed)
         elif strategy == "accurate":
             # Future: ONNX YOLO — for now falls back to fast
             logger.warning("'accurate' strategy not yet implemented, using 'fast'")
             elements = _parse_fast(doc, file_path, extract_images, extract_tables_flag, ocr_if_needed)
         elif strategy == "hi_res":
-            logger.warning("'hi_res' strategy not yet implemented, using 'fast'")
-            elements = _parse_fast(doc, file_path, extract_images, extract_tables_flag, ocr_if_needed)
+            if hi_res_device == "cpu":
+                # CPU → ONNX YOLOv10 (fast layout detection + PyMuPDF text)
+                from fastdoc_rag.layout_onnx import parse_with_onnx_yolo
+                elements = parse_with_onnx_yolo(
+                    doc, file_path, extract_images=extract_images,
+                    extract_tables=extract_tables_flag,
+                )
+            else:
+                # GPU/MPS → GOT-OCR-2.0 VLM (full understanding)
+                doc.close()
+                from fastdoc_rag.got_ocr import parse_with_got
+                elements, _content_list = parse_with_got(
+                    file_path, device=hi_res_device, extract_images=extract_images,
+                )
+                return elements
+        elif strategy == "auto":
+            elements = _parse_auto(doc, file_path, extract_images, extract_tables_flag, ocr_if_needed, hi_res_device)
         else:
             raise ValueError(f"Unknown strategy: {strategy}")
     finally:
-        doc.close()
+        if not doc.is_closed:
+            doc.close()
 
     logger.info("Parsed %d elements from %s", len(elements), os.path.basename(file_path))
     return elements
@@ -328,6 +413,117 @@ def _validate_structure(elements: List[Element], profile: DocumentProfile) -> Li
                 elements[i] = NarrativeText(text=el.text, metadata=el.metadata)
 
     return elements
+
+
+def _parse_auto(
+    doc: fitz.Document,
+    file_path: str,
+    extract_images: bool,
+    extract_tables_flag: bool,
+    ocr_if_needed: bool,
+    hi_res_device: str,
+) -> List[Element]:
+    """Auto strategy: smart routing per page.
+
+    - Pages with extractable text → fast (rules)
+    - Pages with no text (scanned) → hi_res (GOT-OCR)
+    """
+    # Check if any page has no text
+    has_scanned = False
+    for page in doc:
+        text = page.get_text("text").strip()
+        if len(text) < 20:
+            has_scanned = True
+            break
+
+    if has_scanned:
+        # Has scanned pages → use GOT-OCR for the whole document
+        logger.info("Auto: detected scanned pages, using hi_res (GOT-OCR)")
+        doc.close()
+        from fastdoc_rag.got_ocr import parse_with_got
+        elements, _ = parse_with_got(file_path, device=hi_res_device, extract_images=extract_images)
+        return elements
+    else:
+        # All pages have text → fast is enough
+        logger.info("Auto: all pages have text, using fast (Style Fingerprinting)")
+        return _parse_fast(doc, file_path, extract_images, extract_tables_flag, ocr_if_needed)
+
+
+def partition_with_content_list(
+    file_path: str,
+    strategy: Strategy = "hi_res",
+    extract_images: bool = True,
+    device: str = "cpu",
+) -> tuple:
+    """Parse document and return BOTH elements AND content_list.
+
+    This follows RAG-Anything's flow — returns content_list for
+    downstream multimodal processing (separate → describe → graph).
+
+    Args:
+        file_path: Path to PDF.
+        strategy: "fast" or "hi_res".
+        device: Device for hi_res model.
+
+    Returns:
+        (elements, content_list) tuple.
+        - elements: List[Element] for chunking/embedding
+        - content_list: List[Dict] in RAG-Anything format for multimodal processing
+    """
+    if strategy == "hi_res":
+        from fastdoc_rag.got_ocr import parse_with_got
+        return parse_with_got(file_path, device=device, extract_images=extract_images)
+    else:
+        # Fast strategy: build content_list from elements
+        elements = partition(file_path, strategy="fast", extract_images=extract_images)
+        content_list = _elements_to_content_list(elements)
+        return elements, content_list
+
+
+def _elements_to_content_list(elements: List[Element]) -> List[dict]:
+    """Convert Element objects to RAG-Anything content_list format."""
+    content_list = []
+    for el in elements:
+        page_idx = el.metadata.page - 1 if el.metadata.page > 0 else 0
+
+        if isinstance(el, Title):
+            level = el.metadata.extra.get("level", 1)
+            content_list.append({
+                "type": "text",
+                "text": el.text,
+                "text_level": level,
+                "page_idx": page_idx,
+            })
+        elif isinstance(el, Table):
+            content_list.append({
+                "type": "table",
+                "table_body": el.metadata.extra.get("text_as_html", el.text),
+                "table_caption": [],
+                "page_idx": page_idx,
+            })
+        elif isinstance(el, ImageElement):
+            content_list.append({
+                "type": "image",
+                "img_path": "",
+                "image_bytes": el.image_bytes,
+                "page_idx": page_idx,
+            })
+        elif isinstance(el, Formula):
+            content_list.append({
+                "type": "equation",
+                "text": el.text,
+                "text_format": "latex",
+                "page_idx": page_idx,
+            })
+        elif isinstance(el, (NarrativeText, CodeSnippet, FigureCaption)):
+            content_list.append({
+                "type": "text",
+                "text": el.text,
+                "text_level": 0,
+                "page_idx": page_idx,
+            })
+
+    return content_list
 
 
 def _ocr_page(
